@@ -84,7 +84,7 @@
       </div>
       <div>
         <label>Firebase Project ID</label>
-        <input id="cfgFirebaseId" type="text" placeholder="ex: meu-claudio-cestini" />
+        <input id="cfgFirebaseId" type="text" placeholder="ex: claudio-cestini" />
       </div>
       <div class="modal-actions">
         <button class="btn-cancel" onclick="fecharConfig()">Cancelar</button>
@@ -96,7 +96,12 @@
 <script>
   const MODEL = "gemini-3.5-flash-lite";
   let historico = [];
-  let memoria = { presentes: {}, financas: { orcamento_total_reais: 0, gastos: [] }, fatos: [], resumos: "" };
+  let memoria = {
+    presentes: {},
+    financas: { orcamento_total_reais: 0, gastos: [] },
+    fatos: [],
+    resumos: ""
+  };
 
   function getCfg() {
     return {
@@ -186,10 +191,14 @@ dados sincronizados da nuvem (pc + celular):
 - fatos do dr: ${JSON.stringify(memoria.fatos)}
 - resumos anteriores: ${memoria.resumos}
 
-se o dr pedir pra salvar um novo gasto, fato ou presente, responda confirmando e inclua EXATAMENTE no final da sua resposta um bloco oculto no formato:
+se o dr pedir pra salvar/atualizar um fato, gasto ou presente (ou remover alguém da lista), responda confirmando e inclua EXATAMENTE no final da sua resposta o bloco oculto correspondente:
 <UPDATE_FATO>texto do fato</UPDATE_FATO>
 ou
-<UPDATE_GASTO>{"descricao":"...","categoria":"...","valor_reais":0}</UPDATE_GASTO>`;
+<UPDATE_GASTO>{"descricao":"...","categoria":"...","valor_reais":0}</UPDATE_GASTO>
+ou
+<UPDATE_PRESENTE>{"nome":"Nome","nucleo":"Unesp","ideia":"...","comprado":false,"valor_reais":0}</UPDATE_PRESENTE>
+ou
+<DELETE_PRESENTE>Nome</DELETE_PRESENTE>`;
   }
 
   async function enviar() {
@@ -221,7 +230,7 @@ ou
       if (data.error) throw new Error(data.error.message);
       let reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "...";
 
-      // Processa atualizações rápidas para o Firestore
+      // Processa atualizações para o Firestore
       const fatoMatch = reply.match(/<UPDATE_FATO>(.*?)<\/UPDATE_FATO>/s);
       if (fatoMatch) {
         const novoFato = fatoMatch[1].trim();
@@ -229,6 +238,7 @@ ou
         await salvarDoc("fatos", memoria.fatos);
         reply = reply.replace(fatoMatch[0], "").trim();
       }
+
       const gastoMatch = reply.match(/<UPDATE_GASTO>(.*?)<\/UPDATE_GASTO>/s);
       if (gastoMatch) {
         const g = JSON.parse(gastoMatch[1]);
@@ -236,6 +246,36 @@ ou
         memoria.financas.gastos.push(g);
         await salvarDoc("financas", memoria.financas);
         reply = reply.replace(gastoMatch[0], "").trim();
+      }
+
+      const presenteMatch = reply.match(/<UPDATE_PRESENTE>(.*?)<\/UPDATE_PRESENTE>/s);
+      if (presenteMatch) {
+        const p = JSON.parse(presenteMatch[1]);
+        const nome = (p.nome || "").trim();
+        if (nome) {
+          const chave = nome.charAt(0).toUpperCase() + nome.slice(1);
+          const atual = memoria.presentes[chave] || { nucleo: "Geral", ideia: "", comprado: false, valor_reais: 0 };
+          if (p.nucleo) atual.nucleo = p.nucleo;
+          if (p.ideia !== undefined && p.ideia !== "") atual.ideia = p.ideia;
+          if (typeof p.comprado === "boolean") atual.comprado = p.comprado;
+          if (p.valor_reais > 0) atual.valor_reais = Number(p.valor_reais);
+          memoria.presentes[chave] = atual;
+          await salvarDoc("presentes", memoria.presentes);
+        }
+        reply = reply.replace(presenteMatch[0], "").trim();
+      }
+
+      const delPresenteMatch = reply.match(/<DELETE_PRESENTE>(.*?)<\/DELETE_PRESENTE>/s);
+      if (delPresenteMatch) {
+        const nomeDel = delPresenteMatch[1].trim();
+        for (const k of Object.keys(memoria.presentes)) {
+          if (k.toLowerCase() === nomeDel.toLowerCase()) {
+            delete memoria.presentes[k];
+            await salvarDoc("presentes", memoria.presentes);
+            break;
+          }
+        }
+        reply = reply.replace(delPresenteMatch[0], "").trim();
       }
 
       historico.push({ role: "model", parts: [{ text: reply }] });
