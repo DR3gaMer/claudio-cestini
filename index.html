@@ -230,55 +230,61 @@ ou
       if (data.error) throw new Error(data.error.message);
       let reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "...";
 
-      // Processa atualizações para o Firestore
-      const fatoMatch = reply.match(/<UPDATE_FATO>(.*?)<\/UPDATE_FATO>/s);
-      if (fatoMatch) {
-        const novoFato = fatoMatch[1].trim();
-        memoria.fatos.push(novoFato);
-        await salvarDoc("fatos", memoria.fatos);
-        reply = reply.replace(fatoMatch[0], "").trim();
-      }
-
-      const gastoMatch = reply.match(/<UPDATE_GASTO>(.*?)<\/UPDATE_GASTO>/s);
-      if (gastoMatch) {
-        const g = JSON.parse(gastoMatch[1]);
-        g.data = new Date().toLocaleString("pt-BR");
-        memoria.financas.gastos.push(g);
-        await salvarDoc("financas", memoria.financas);
-        reply = reply.replace(gastoMatch[0], "").trim();
-      }
-
-      const presenteMatch = reply.match(/<UPDATE_PRESENTE>(.*?)<\/UPDATE_PRESENTE>/s);
-      if (presenteMatch) {
-        const p = JSON.parse(presenteMatch[1]);
-        const nome = (p.nome || "").trim();
-        if (nome) {
-          const chave = nome.charAt(0).toUpperCase() + nome.slice(1);
-          const atual = memoria.presentes[chave] || { nucleo: "Geral", ideia: "", comprado: false, valor_reais: 0 };
-          if (p.nucleo) atual.nucleo = p.nucleo;
-          if (p.ideia !== undefined && p.ideia !== "") atual.ideia = p.ideia;
-          if (typeof p.comprado === "boolean") atual.comprado = p.comprado;
-          if (p.valor_reais > 0) atual.valor_reais = Number(p.valor_reais);
-          memoria.presentes[chave] = atual;
-          await salvarDoc("presentes", memoria.presentes);
+      // Processa TODAS as atualizações (múltiplas tags na mesma resposta)
+      let salvouFato = false;
+      for (const m of reply.matchAll(/<UPDATE_FATO>(.*?)<\/UPDATE_FATO>/gs)) {
+        const novoFato = m[1].trim();
+        if (novoFato) {
+          memoria.fatos.push(novoFato);
+          salvouFato = true;
         }
-        reply = reply.replace(presenteMatch[0], "").trim();
       }
+      if (salvouFato) await salvarDoc("fatos", memoria.fatos);
+      reply = reply.replace(/<UPDATE_FATO>.*?<\/UPDATE_FATO>/gs, "").trim();
 
-      const delPresenteMatch = reply.match(/<DELETE_PRESENTE>(.*?)<\/DELETE_PRESENTE>/s);
-      if (delPresenteMatch) {
-        const nomeDel = delPresenteMatch[1].trim();
+      let salvouGasto = false;
+      for (const m of reply.matchAll(/<UPDATE_GASTO>(.*?)<\/UPDATE_GASTO>/gs)) {
+        try {
+          const g = JSON.parse(m[1]);
+          g.data = new Date().toLocaleString("pt-BR");
+          memoria.financas.gastos.push(g);
+          salvouGasto = true;
+        } catch (e) {}
+      }
+      if (salvouGasto) await salvarDoc("financas", memoria.financas);
+      reply = reply.replace(/<UPDATE_GASTO>.*?<\/UPDATE_GASTO>/gs, "").trim();
+
+      let salvouPresente = false;
+      for (const m of reply.matchAll(/<UPDATE_PRESENTE>(.*?)<\/UPDATE_PRESENTE>/gs)) {
+        try {
+          const p = JSON.parse(m[1]);
+          const nome = (p.nome || "").trim();
+          if (nome) {
+            const chave = nome.charAt(0).toUpperCase() + nome.slice(1);
+            const atual = memoria.presentes[chave] || { nucleo: "Geral", ideia: "", comprado: false, valor_reais: 0 };
+            if (p.nucleo) atual.nucleo = p.nucleo;
+            if (p.ideia !== undefined && p.ideia !== "") atual.ideia = p.ideia;
+            if (typeof p.comprado === "boolean") atual.comprado = p.comprado;
+            if (p.valor_reais > 0) atual.valor_reais = Number(p.valor_reais);
+            memoria.presentes[chave] = atual;
+            salvouPresente = true;
+          }
+        } catch (e) {}
+      }
+      reply = reply.replace(/<UPDATE_PRESENTE>.*?<\/UPDATE_PRESENTE>/gs, "").trim();
+
+      for (const m of reply.matchAll(/<DELETE_PRESENTE>(.*?)<\/DELETE_PRESENTE>/gs)) {
+        const nomeDel = m[1].trim();
         for (const k of Object.keys(memoria.presentes)) {
           if (k.toLowerCase() === nomeDel.toLowerCase()) {
             delete memoria.presentes[k];
-            await salvarDoc("presentes", memoria.presentes);
+            salvouPresente = true;
             break;
           }
         }
-        reply = reply.replace(delPresenteMatch[0], "").trim();
       }
-
-      historico.push({ role: "model", parts: [{ text: reply }] });
+      if (salvouPresente) await salvarDoc("presentes", memoria.presentes);
+      reply = reply.replace(/<DELETE_PRESENTE>.*?<\/DELETE_PRESENTE>/gs, "").trim();
       addMsg("cláudio cestini", reply, "claudio");
     } catch (e) {
       addMsg("[erro]", e.message, "erro");
